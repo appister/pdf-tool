@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Pro PDF Text Editor</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib/dist/pdf-lib.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #1e1e1e; color: white; margin: 0; display: flex; flex-direction: column; align-items: center; }
+        .toolbar { background: #333; width: 100%; padding: 10px; display: flex; justify-content: center; gap: 10px; border-bottom: 2px solid #444; position: sticky; top: 0; z-index: 100; }
+        .canvas-container { margin: 20px; box-shadow: 0 0 50px rgba(0,0,0,0.5); background: white; }
+        button { padding: 8px 16px; border-radius: 4px; border: none; cursor: pointer; font-weight: 600; transition: 0.2s; }
+        .btn-upload { background: #3498db; color: white; }
+        .btn-text { background: #f1c40f; color: #333; }
+        .btn-erase { background: #ecf0f1; color: #333; }
+        .btn-save { background: #27ae60; color: white; }
+        .btn-delete { background: #e74c3c; color: white; }
+        button:hover { opacity: 0.9; transform: scale(1.05); }
+        #status { font-size: 0.9rem; color: #bbb; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div class="toolbar">
+    <input type="file" id="upload" accept="application/pdf" style="display:none">
+    <button onclick="document.getElementById('upload').click()" class="btn-upload">📂 Open PDF</button>
+    <button onclick="addWhiteout()" class="btn-erase">⬜ Erase/White-out</button>
+    <button onclick="addText()" class="btn-text">Text Overwrite</button>
+    <button onclick="deleteSelected()" class="btn-delete">🗑️ Delete Edit</button>
+    <button onclick="savePdf()" class="btn-save">💾 Export PDF</button>
+</div>
+<div id="status">Ready. Load a PDF to begin editing.</div>
+
+<div class="canvas-wrapper">
+    <canvas id="editor-canvas"></canvas>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    
+    let canvas = new fabric.Canvas('editor-canvas');
+    let originalPdfBytes = null;
+    let renderScale = 1.5;
+
+    // 1. Load and Render PDF
+    document.getElementById('upload').onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        originalPdfBytes = await file.arrayBuffer();
+        
+        const loadingTask = pdfjsLib.getDocument({data: originalPdfBytes});
+        const pdf = await loadingTask.promise;
+        const page = await pdf.getPage(1);
+        const viewport = page.getViewport({scale: renderScale});
+
+        const tempCanvas = document.createElement('canvas');
+        const context = tempCanvas.getContext('2d');
+        tempCanvas.height = viewport.height;
+        tempCanvas.width = viewport.width;
+
+        await page.render({canvasContext: context, viewport: viewport}).promise;
+
+        fabric.Image.fromURL(tempCanvas.toDataURL(), (img) => {
+            canvas.setDimensions({width: viewport.width, height: viewport.height});
+            canvas.setBackgroundImage(img, canvas.renderAll.bind(canvas));
+            document.getElementById('status').innerText = "Editing: " + file.name;
+        });
+    };
+
+    // 2. Add White-out Box (To "Delete" existing text)
+    function addWhiteout() {
+        const rect = new fabric.Rect({
+            left: 100,
+            top: 100,
+            fill: 'white',
+            width: 100,
+            height: 30,
+            stroke: '#ccc',
+            strokeWidth: 1,
+            transparentCorners: false
+        });
+        canvas.add(rect);
+        canvas.setActiveObject(rect);
+    }
+
+    // 3. Add New Text
+    function addText() {
+        const text = new fabric.IText('New Text', {
+            left: 110,
+            top: 105,
+            fontFamily: 'Arial',
+            fontSize: 18,
+            fill: '#000'
+        });
+        canvas.add(text);
+        canvas.setActiveObject(text);
+    }
+
+    function deleteSelected() {
+        canvas.remove(canvas.getActiveObject());
+    }
+
+    // 4. Export Final PDF
+    async function savePdf() {
+        if (!originalPdfBytes) return;
+
+        const pdfDoc = await PDFLib.PDFDocument.load(originalPdfBytes);
+        const pages = pdfDoc.getPages();
+        const firstPage = pages[0];
+
+        // Hide background image for export
+        const bg = canvas.backgroundImage;
+        canvas.setBackgroundImage(null, canvas.renderAll.bind(canvas));
+        
+        const overlayDataUrl = canvas.toDataURL({ 
+            format: 'png', 
+            multiplier: 1 / renderScale 
+        });
+        
+        canvas.setBackgroundImage(bg, canvas.renderAll.bind(canvas));
+
+        const imageBytes = await fetch(overlayDataUrl).then(res => res.arrayBuffer());
+        const embeddedImage = await pdfDoc.embedPng(imageBytes);
+
+        const { width, height } = firstPage.getSize();
+        firstPage.drawImage(embeddedImage, { x: 0, y: 0, width, height });
+
+        const pdfBytes = await pdfDoc.save();
+        const blob = new Blob([pdfBytes], { type: "application/pdf" });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = "edited_document.pdf";
+        link.click();
+    }
+</script>
+</body>
+</html>
